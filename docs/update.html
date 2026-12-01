@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Check and update your SportsHub Worker without reinstalling in Nuvio.">
+  <title>Update SportsHub</title>
+  <link rel="stylesheet" href="wizard.css">
+  <script type="module" src="update.js?v=cloudflare"></script>
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <a class="brand" href="./">Sports<span>Hub</span></a>
+      <a href="https://github.com/reelhumann-glitch/sportshub">GitHub ↗</a>
+    </header>
+    <h1>Update SportsHub</h1>
+    <div class="panel">
+      <form id="check-update" class="copy-box" hidden>
+        <label for="worker-url">Your SportsHub link from Nuvio</label>
+        <input id="worker-url" name="worker" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-worker.workers.dev/manifest.json" required>
+        <button class="primary" type="submit">Check for update</button>
+      </form>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <div id="upgrade-instructions">
+        <div class="actions">
+          <a class="primary cta" href="https://dash.cloudflare.com/?to=/:account/workers-and-pages" target="_blank" rel="noopener">Open Cloudflare ↗</a>
+          <a id="release-link" href="https://github.com/reelhumann-glitch/sportshub/archive/refs/tags/v0.3.1.zip">Download update ZIP</a>
+        </div>
+        <ol class="steps">
+          <li>In Cloudflare’s <strong>Workers &amp; Pages</strong>, open <strong id="worker-name">your existing SportsHub Worker</strong>. Go to <strong>Settings → Builds</strong> and open its linked GitHub repository. If you set catalog or language preferences in Cloudflare, add <code>--keep-vars</code> to the existing build’s deploy command before updating.</li>
+          <li>In that GitHub repository, use <strong>Sync fork</strong> if available. Otherwise, extract the update ZIP and use <strong>Add file → Upload files</strong> to upload its contents to the repository root. Keep your existing <code>wrangler.toml</code> for the 0.3.1 update. Commit the changes to the production branch shown in Cloudflare, or merge them into it.</li>
+          <li>Wait for the deployment to succeed in Cloudflare. Check the same link here again and reopen Nuvio.</li>
+        </ol>
+        <p>Updating the same Worker keeps your Nuvio install link and saved AIOStreams secret.</p>
+        <details>
+          <summary>My Worker has no connected GitHub repository</summary>
+          <ol class="steps">
+            <li>Download and extract the release source ZIP. Carry over any custom routes and bindings in <code>wrangler.toml</code>.</li>
+            <li>In that folder, run <code>npm ci</code> and sign in with <code>npx wrangler login</code> if needed. On Windows, use <code>npm.cmd</code> and <code>npx.cmd</code> if PowerShell blocks the commands.</li>
+            <li>Run <code>npx wrangler deploy --name EXISTING_WORKER_NAME --keep-vars</code>, using the Worker name from your Cloudflare dashboard. Check the same link here again and reopen Nuvio.</li>
+          </ol>
+        </details>
+      </div>
+      <section aria-labelledby="optional-sources">
+        <h2 id="optional-sources">Add StremVerse and Nebula Sports after updating</h2>
+        <p>Open the AIOStreams sports configuration your Worker already uses. You can add either source to that configuration.</p>
+        <p>SportsHub 0.3.1 no longer uses HighFly. If HighFly is still listed under <strong>Addons</strong> in your AIOStreams sports configuration, you can remove it and save your changes.</p>
+        <ol class="steps">
+          <li>Copy the <a href="https://stremverse1.alwaysdata.net/manifest.json">StremVerse manifest URL</a>, or open <a href="https://sports.nebulapro.xyz/sports">Nebula Sports</a> and copy the manifest generated for your setup.</li>
+          <li>In AIOStreams, go to <strong>Addons → Add by URL</strong> (or <strong>Custom addon</strong>), paste each manifest you want to use, and save the existing configuration.</li>
+          <li>If AIOStreams gives you a different manifest URL for the saved configuration, update the <code>AIOSTREAMS_MANIFEST_URL</code> secret on your existing Worker. Then reopen SportsHub in Nuvio using the same install link.</li>
+        </ol>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
