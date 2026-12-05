@@ -6,7 +6,7 @@
   <meta name="description" content="Check and update your SportsHub Worker without reinstalling in Nuvio.">
   <title>Update SportsHub</title>
   <link rel="stylesheet" href="wizard.css">
-  <script type="module" src="update.js?v=cloudflare"></script>
+  <script type="module" src="update.js?v=0.4.1"></script>
 </head>
 <body>
   <main>
@@ -25,14 +25,14 @@
       <div id="upgrade-instructions">
         <div class="actions">
           <a class="primary cta" href="https://dash.cloudflare.com/?to=/:account/workers-and-pages" target="_blank" rel="noopener">Open Cloudflare ↗</a>
-          <a id="release-link" href="https://github.com/reelhumann-glitch/sportshub/archive/refs/tags/v0.3.1.zip">Download update ZIP</a>
+          <a id="release-link" href="https://github.com/reelhumann-glitch/sportshub/archive/refs/tags/v0.4.1.zip">Download update ZIP</a>
         </div>
         <ol class="steps">
           <li>In Cloudflare’s <strong>Workers &amp; Pages</strong>, open <strong id="worker-name">your existing SportsHub Worker</strong>. Go to <strong>Settings → Builds</strong> and open its linked GitHub repository. If you set catalog or language preferences in Cloudflare, add <code>--keep-vars</code> to the existing build’s deploy command before updating.</li>
-          <li>In that GitHub repository, use <strong>Sync fork</strong> if available. Otherwise, extract the update ZIP and use <strong>Add file → Upload files</strong> to upload its contents to the repository root. Keep your existing <code>wrangler.toml</code> for the 0.3.1 update. Commit the changes to the production branch shown in Cloudflare, or merge them into it.</li>
+          <li>In that GitHub repository, use <strong>Sync fork</strong> if available. Otherwise, extract the update ZIP and use <strong>Add file → Upload files</strong> to upload its contents to the repository root. Keep your existing <code>wrangler.toml</code> so your Worker name and routes stay the same. Commit the changes to the production branch shown in Cloudflare, or merge them into it.</li>
           <li>Wait for the deployment to succeed in Cloudflare. Check the same link here again and reopen Nuvio.</li>
         </ol>
-        <p>Updating the same Worker keeps your Nuvio install link and saved AIOStreams secret.</p>
+        <p>Update your existing Worker to keep your Nuvio install link and saved AIOStreams secret. Version 0.4.1 places team names beside their logos.</p>
         <details>
           <summary>My Worker has no connected GitHub repository</summary>
           <ol class="steps">
@@ -43,7 +43,7 @@
         </details>
       </div>
       <section aria-labelledby="optional-sources">
-        <h2 id="optional-sources">Add StremVerse and Nebula Sports after updating</h2>
+        <h2 id="optional-sources">Optional streaming sources</h2>
         <p>Open the AIOStreams sports configuration your Worker already uses. You can add either source to that configuration.</p>
         <p>SportsHub 0.3.1 no longer uses HighFly. If HighFly is still listed under <strong>Addons</strong> in your AIOStreams sports configuration, you can remove it and save your changes.</p>
         <ol class="steps">

@@ -3,13 +3,25 @@ export const sports = [
   ['basketball', 'Basketball', '🏀'], ['hockey', 'Hockey', '🏒'],
   ['baseball', 'Baseball', '⚾'], ['mma', 'Combat Sports', '🥊'],
   ['tennis', 'Tennis', '🎾'], ['motorsport', 'Motorsport', '🏎️'],
-  ['rugby', 'Rugby', '🏉'], ['other', 'Other Sports', '🏅']
+  ['rugby', 'Rugby', '🏉'], ['cricket', 'Cricket', '🏏'], ['other', 'Other Sports', '🏅'],
+  ['winter', 'Winter Sports', '⛷️'], ['extreme', 'Extreme Sports', '🛹']
 ];
+
+const extraSports = {
+  winter: 'Skiing, snowboarding, curling, and other winter events',
+  extreme: 'Skateboarding, BMX, and other action sports'
+};
 
 export const catalogs = [
   { id: 'live_now', name: '🔴 Live Now', extra: [{ name: 'genre', isRequired: false }] },
   { id: 'upcoming_today', name: 'Upcoming Today', extra: [] },
-  ...sports.map(([id, name, icon]) => ({ id: `sport_${id}`, name: `${icon} ${name}`, extra: [], sport: id })),
+  ...sports.map(([id, name, icon]) => ({
+    id: `sport_${id}`, name: `${icon} ${name}`, extra: [], sport: id, extraSport: extraSports[id]
+  })),
+  {
+    id: 'sport_soccer_lower', name: '⚽ Lower Soccer Leagues', extra: [], sport: 'soccer',
+    group: 'lower_soccer', extraSport: 'EFL Championship, League One, League Two, and other second or lower divisions'
+  },
   ...[
     ['NBA', 'basketball', '🏀'], ['WNBA', 'basketball', '🏀'],
     ['NHL', 'hockey', '🏒'], ['PWHL', 'hockey', '🏒'],
