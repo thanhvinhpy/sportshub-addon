@@ -1,4 +1,4 @@
-# SportsHub 0.3.1
+# SportsHub 0.4.1
 
 SportsHub is a self-hosted sports addon for Nuvio that shows live games, upcoming fixtures, and matchup artwork. It uses one AIOStreams manifest URL. To use multiple sports addons, combine them in the same AIOStreams configuration.
 
@@ -8,7 +8,7 @@ SportsHub is a self-hosted sports addon for Nuvio that shows live games, upcomin
 
 The wizard guides you through AIOStreams setup, optional catalog selection, Cloudflare deployment, and installation in Nuvio.
 
-See the [0.3.1 changelog](CHANGELOG.md) for new sources, stream verification, and game-details artwork changes.
+See the [0.4.0 changelog](CHANGELOG.md) for schedule sources, cricket, game cards, and setup improvements.
 
 <details>
 <summary>Manual browser setup and troubleshooting</summary>
@@ -71,7 +71,13 @@ SportsHub checks HLS playlists on trusted hosts in parallel batches of six when 
 
 SportsHub uses the built-in public TheSportsDB key for fixture metadata. The [official PWHL schedule](https://www.thepwhl.com/en/schedule) works without a key and feeds Upcoming Today, Hockey, and the optional PWHL catalog.
 
-SportsHub caches fixture snapshots for 10 minutes at each Cloudflare edge location and can reuse up to six hours of recent fixtures when an upstream source fails. API-Sports data refreshes at most hourly per catalog mode and edge location when the cache is available. The artwork renderer can use team logos supplied by addons when a metadata logo is missing or fails to load.
+All catalogs are built from schedules and scoreboards. Cricket has its own catalog and also appears in Live Now and Upcoming Today when the schedule has eligible fixtures. Live Now requires a live status from a schedule source. SportsHub looks up matching AIOStreams entries and available streams when you open a game, so a scheduled game can appear before a stream is available.
+
+Upcoming Today includes posted rugby, volleyball, and combat listings from WhatSportsOn. Set `SPORTHUB_POSTED_SCHEDULES=false` to disable this supplemental source.
+
+SportsHub shares a fixture snapshot across catalogs for 10 minutes at each Cloudflare edge location and can reuse up to six hours of recent fixtures when an upstream source fails. API-Sports data refreshes at most hourly per edge location when the cache is available. The artwork renderer can use team logos supplied by addons when a metadata logo is missing or fails to load.
+
+Successful TheSportsDB pages are cached separately for 20 minutes. SportsHub fetches at most five pages at a time, pauses further TheSportsDB requests if a batch returns HTTP 429, and reuses recent pages during the pause. Fixture diagnostics count reused pages as `cached` and skipped requests as `deferred`.
 
 - `/manifest.json` returns the install manifest.
 - `/diagnostics/providers.json` reports source catalog status without returning manifest URLs. Add `?diagnostics=1` to a SportsHub stream endpoint to see counts before playlist checks.
