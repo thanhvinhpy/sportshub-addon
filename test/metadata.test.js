@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadFixtures, matchupPoster } from '../src/fixtures.js';
+import { loadFixtures, matchupPoster, postedScheduleFixtures } from '../src/fixtures.js';
 import { eventFrom } from '../src/index.js';
 import { fetchApiSports, fetchPwhl } from '../src/metadata-sources.js';
 
@@ -13,26 +13,91 @@ test('fixture cache reuses the snapshot and retains fixtures after throttling', 
   };
   const now = Date.parse('2026-11-24T19:00:00Z');
   const options = { now, cache, origin: 'https://worker.test' };
-  let calls = 0;
+  const env = { SPORTHUB_CATALOGS: 'upcoming_today' };
+  const requests = [];
   let throttled = false;
   async function fetchJson(url) {
-    calls++;
-    if (url.includes('espn.com')) return { events: [] };
-    if (throttled) throw new Error('HTTP 429');
-    return { events: [{ idEvent: '1', strTimestamp: '2026-11-25T00:00:00Z', strHomeTeam: 'Toronto' }] };
+    if (!url.includes('thesportsdb.com')) return { events: [] };
+    requests.push(url);
+    if (throttled) throw Object.assign(new Error('HTTP 429'), { retryAfterMs: 15 * 60_000 });
+    return { events: [{
+      idEvent: url, strTimestamp: '2026-11-25T00:00:00Z', strHomeTeam: 'Toronto'
+    }] };
+  }
+  const first = await loadFixtures(env, fetchJson, options);
+  assert.equal(first.fixtures.filter(first.isUpcoming).length, 22);
+  assert.equal(requests.length, 22);
+  const second = await loadFixtures(env, fetchJson, { ...options, now: now + 60000 });
+  assert.equal(second.cached, true);
+  assert.equal(requests.length, 22);
+  throttled = true;
+  const third = await loadFixtures(env, fetchJson, { ...options, now: now + 660000 });
+  assert.equal(third.cached, false);
+  assert.deepEqual(third.requests, { cached: 22 });
+  assert.equal(requests.length, 22);
+  const limited = await loadFixtures(env, fetchJson, { ...options, now: now + 22 * 60_000 });
+  assert.equal(limited.usedStale, true);
+  assert.deepEqual(limited.requests, { '429': 5, deferred: 17 });
+  assert.equal(limited.fixtures.filter(limited.isUpcoming).length, 22);
+  assert.equal(requests.length, 27);
+  const backingOff = await loadFixtures(env, fetchJson, { ...options, now: now + 33 * 60_000 });
+  assert.deepEqual(backingOff.requests, { deferred: 22 });
+  assert.equal(backingOff.fixtures.filter(backingOff.isUpcoming).length, 22);
+  assert.equal(requests.length, 27);
+  throttled = false;
+  const recovered = await loadFixtures(env, fetchJson, { ...options, now: now + 44 * 60_000 });
+  assert.deepEqual(recovered.requests, { ok: 22 });
+  assert.equal(recovered.fixtures.filter(recovered.isUpcoming).length, 22);
+  assert.equal(requests.length, 49);
+  assert.ok(!requests.slice(22, 27).includes(requests[27]));
+});
+
+test('posted pages share one snapshot and MotoGP keeps its calendar across fixture refreshes', async t => {
+  const entries = new Map();
+  const cache = {
+    async match(request) { return entries.get(request.url)?.clone(); },
+    async put(request, response) { entries.set(request.url, response.clone()); }
+  };
+  const now = Date.parse('2026-11-28T13:00:00Z');
+  const options = { now, cache, origin: 'https://worker.test' };
+  let postedCalls = 0;
+  let unavailable = true;
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    if (url.hostname !== 'www.whatsportson.com') return new Response(null, { status: 503 });
+    postedCalls++;
+    if (unavailable && url.pathname.includes('fighting')) return new Response(null, { status: 503 });
+    return new Response('<script type="application/ld+json">{"@graph":[]}</script>');
+  });
+  await postedScheduleFixtures(undefined, options);
+  assert.equal(entries.size, 0);
+  unavailable = false;
+  await postedScheduleFixtures(undefined, options);
+  await postedScheduleFixtures(undefined, { ...options, now: now + 60_000 });
+  assert.equal(postedCalls, 6);
+  assert.equal(entries.size, 1);
+  await postedScheduleFixtures(undefined, { ...options, now: now + 660_000 });
+  assert.equal(postedCalls, 9);
+
+  const moto = [];
+  async function fetchJson(input) {
+    const url = new URL(input);
+    if (url.hostname !== 'api.motogp.pulselive.com') return { events: [] };
+    const endpoint = url.pathname.split('/').at(-1);
+    moto.push(endpoint);
+    return {
+      seasons: [{ year: 2026, id: 'season' }],
+      events: [{ id: 'race', name: 'Grand Prix of Valencia', date_start: '2026-11-27', date_end: '2026-11-29' }],
+      categories: [{ id: 'premier', name: 'MotoGP' }],
+      sessions: [{ id: 'sprint', type: 'SPR', date: '2026-11-28T15:00:00Z', status: 'SCHEDULED' }]
+    }[endpoint];
   }
   const first = await loadFixtures({}, fetchJson, options);
-  assert.equal(first.fixtures.filter(first.isUpcoming).length, 1);
-  const originalCalls = calls;
-  const second = await loadFixtures({}, fetchJson, { ...options, now: now + 60000 });
-  assert.equal(second.cached, true);
-  assert.equal(calls, originalCalls);
-  throttled = true;
-  const third = await loadFixtures({}, fetchJson, { ...options, now: now + 660000 });
-  assert.equal(third.cached, false);
-  assert.equal(third.usedStale, true);
-  assert.equal(third.requests['429'], 20);
-  assert.equal(third.fixtures.filter(third.isUpcoming).length, 1);
+  assert.deepEqual(moto, ['seasons', 'events', 'categories', 'sessions']);
+  assert.equal(first.fixtures.find(fixture => fixture.provider === 'motogp').title, 'MotoGP Valencia · Sprint');
+  const refreshed = await loadFixtures({}, fetchJson, { ...options, now: now + 660_000 });
+  assert.deepEqual(moto, ['seasons', 'events', 'categories', 'sessions', 'sessions']);
+  assert.equal(refreshed.fixtures.find(fixture => fixture.provider === 'motogp').title, 'MotoGP Valencia · Sprint');
 });
 
 test('PWHL schedule uses official teams and artwork', async () => {
