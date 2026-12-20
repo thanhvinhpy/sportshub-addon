@@ -52,6 +52,41 @@ test('fixture cache reuses the snapshot and retains fixtures after throttling', 
   assert.ok(!requests.slice(22, 27).includes(requests[27]));
 });
 
+test('fast fixture loading returns an initial pass and serves it during a full background refresh', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const entries = new Map();
+  const pending = [];
+  const cache = {
+    async match(request) { return entries.get(request.url)?.clone(); },
+    async put(request, response) { entries.set(request.url, response.clone()); }
+  };
+  const now = Date.parse('2026-11-24T19:00:00Z');
+  const options = { now, cache, origin: 'https://fast-worker.test', waitUntil: promise => pending.push(promise) };
+  const env = { SPORTHUB_FAST_RESPONSES: 'true', SPORTHUB_CATALOGS: 'live_now' };
+  let calls = 0;
+  const refresh = Promise.withResolvers();
+  const fetchJson = async url => {
+    if (!url.includes('thesportsdb.com')) return { events: [] };
+    if (++calls > 5) await refresh.promise;
+    return { events: [] };
+  };
+  const initial = await loadFixtures(env, fetchJson, options);
+  assert.equal(initial.partial, true);
+  assert.equal(calls, 5);
+  try {
+    const reused = await loadFixtures(env, fetchJson, { ...options, now: now + 1000 });
+    assert.equal(reused.cached, true);
+    assert.equal(reused.partial, true);
+  } finally {
+    refresh.resolve();
+  }
+  await Promise.all(pending);
+  const completed = await loadFixtures(env, fetchJson, { ...options, now: now + 2000 });
+  assert.equal(completed.cached, true);
+  assert.equal(completed.partial, undefined);
+  assert.ok(calls > 5);
+});
+
 test('posted pages share one snapshot and MotoGP keeps its calendar across fixture refreshes', async t => {
   const entries = new Map();
   const cache = {
@@ -157,4 +192,54 @@ test('artwork falls back to an addon logo if the metadata logo fails', async t =
   });
   assert.deepEqual(requested, [badge.replace('359', '123'), badge]);
   assert.match(await poster.text(), /data:image\/png;base64,AQID/);
+});
+
+test('viewer time zone changes the calendar day and kickoff time, and Saudi fixtures are opt-in', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const seen = [];
+  const fetchJson = async url => {
+    seen.push(url);
+    return { events: [] };
+  };
+  const now = Date.parse('2026-12-07T02:00:00Z');
+  const fixture = { start: Date.parse('2026-12-07T05:30:00Z'), status: '' };
+  const eastern = await loadFixtures({}, fetchJson, { now });
+  assert.equal(eastern.isUpcoming(fixture), false);
+  assert.match(eastern.formatTime(fixture.start), /12:30/);
+  assert.ok(!seen.some(url => url.includes('/ksa.1/')));
+  const riyadh = await loadFixtures({
+    SPORTHUB_TIME_ZONE: 'Asia/Riyadh', SPORTHUB_CATALOGS: 'upcoming_today,sport_soccer_arabian'
+  }, fetchJson, { now });
+  assert.equal(riyadh.isUpcoming(fixture), true);
+  assert.match(riyadh.formatTime(fixture.start), /8:30/);
+  const military = await loadFixtures({ SPORTHUB_TIME_ZONE: 'Asia/Riyadh', SPORTHUB_CLOCK_FORMAT: '24' }, fetchJson, { now });
+  assert.equal(military.isUpcoming(fixture), true);
+  assert.match(military.formatTime(Date.parse('2026-12-07T16:30:00Z')), /^19:30/);
+  assert.match(military.formatTime(Date.parse('2026-12-07T21:00:00Z')), /^00:00/);
+  assert.ok(seen.some(url => url.includes('/ksa.1/')));
+});
+
+test('non-default zones use single ESPN days and retain a live game across the date boundary', async t => {
+  t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 503 }));
+  const requestedDays = [];
+  const now = Date.parse('2026-12-09T04:30:00Z');
+  const schedule = await loadFixtures({ SPORTHUB_TIME_ZONE: 'Europe/London' }, async input => {
+    const url = new URL(input);
+    if (!url.pathname.endsWith('/hockey/nhl/scoreboard')) return { events: [] };
+    const day = url.searchParams.get('dates');
+    requestedDays.push(day);
+    if (!/^\d{8}$/.test(day)) throw new Error('HTTP 400');
+    const live = day === '20261208';
+    return { events: [{
+      id: day, date: live ? '2026-12-09T04:00:00Z' : '2026-12-09T19:00:00Z',
+      status: { type: { state: live ? 'in' : 'pre' } },
+      competitions: [{ competitors: [
+        { homeAway: 'home', team: { displayName: 'Home Team' } },
+        { homeAway: 'away', team: { displayName: 'Away Team' } }
+      ] }]
+    }] };
+  }, { now });
+  assert.deepEqual(requestedDays, ['20261208', '20261209']);
+  assert.ok(schedule.fixtures.some(fixture => fixture.status === 'live'));
+  assert.equal(schedule.fixtures.filter(schedule.isUpcoming).length, 1);
 });
