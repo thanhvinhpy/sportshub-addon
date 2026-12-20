@@ -1,11 +1,11 @@
 {
   "name": "sportshub-addon",
-  "version": "0.4.1",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy --keep-vars",
     "test": "node --test"
   },
   "devDependencies": {
