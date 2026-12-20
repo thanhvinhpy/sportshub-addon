@@ -1,36 +1,45 @@
 import { fetchApiSports, fetchPwhl } from './metadata-sources.js';
-import { enabledCatalogs } from '../docs/catalogs.js';
+import { enabledCatalogs, lowerSoccerLeagues, optionalSports, uefaSoccerLeagues } from '../docs/catalogs.js';
 
-const TIME_ZONE = 'America/Toronto';
+import { defaultTimeZone, validatedTimeZone } from './time-zone.js';
 const FIXTURE_SPORTS = [
   '', 'Soccer', 'Ice Hockey', 'Fighting', 'Boxing', 'Tennis', 'Motorsport', 'Rugby', 'Volleyball', 'Darts', 'Cricket'
 ];
+function extraFixtureSports(env) {
+  const enabled = new Set(enabledCatalogs(env.SPORTHUB_CATALOGS).map(row => row.sport));
+  return [...optionalSports, ['winter', 'Skiing'], ['extreme', 'Extreme Sports']]
+    .filter(([id, sport]) => enabled.has(id) && !FIXTURE_SPORTS.includes(sport)).map(([, sport]) => sport);
+}
 const SCOREBOARDS = [
   ['football/nfl', 'American Football', 'NFL'], ['basketball/nba', 'Basketball', 'NBA'],
-  ['football/college-football', 'American Football', 'NCAA Football', '80'],
+  ['football/college-football', 'American Football', 'NCAA Football', '90'],
   ['basketball/mens-college-basketball', 'Basketball', 'NCAA Basketball', '50'],
-  ['basketball/wnba', 'Basketball', 'WNBA'], ['hockey/nhl', 'Ice Hockey', 'NHL'],
+  ['basketball/wnba', 'Basketball', 'WNBA'], ['hockey/nhl', 'Ice Hockey', 'NHL'], ['hockey/pwhl', 'Ice Hockey', 'PWHL'],
   ['baseball/mlb', 'Baseball', 'MLB'], ['soccer/eng.1', 'Soccer', 'Premier League'],
   ['soccer/esp.1', 'Soccer', 'La Liga'], ['soccer/ita.1', 'Soccer', 'Serie A'],
   ['soccer/ger.1', 'Soccer', 'Bundesliga'], ['soccer/fra.1', 'Soccer', 'Ligue 1'],
   ['soccer/uefa.champions', 'Soccer', 'UEFA Champions League'],
   ['mma/ufc', 'MMA', 'UFC'], ['mma/pfl', 'MMA', 'PFL'], ['racing/f1', 'Motorsport', 'Formula 1']
 ];
+const LACROSSE_SCOREBOARDS = [
+  ['lacrosse/nll', 'Lacrosse', 'National Lacrosse League'],
+  ['lacrosse/pll', 'Lacrosse', 'Premier Lacrosse League']
+];
 const cacheOptions = { cacheEverything: true, cacheTtlByStatus: { '200-299': 600, '429': 120, '400-428': 0, '430-599': 0 } };
 const minutes = count => count * 60 * 1000;
 const staleLimit = minutes(360);
 const localDate = new Intl.DateTimeFormat('en-CA', {
-  timeZone: TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit'
+  timeZone: defaultTimeZone, year: 'numeric', month: '2-digit', day: '2-digit'
 });
 const localTime = new Intl.DateTimeFormat('en-CA', {
-  timeZone: TIME_ZONE, hour: 'numeric', minute: '2-digit', timeZoneName: 'short'
+  timeZone: defaultTimeZone, hour: 'numeric', minute: '2-digit', hourCycle: 'h12', timeZoneName: 'short'
 });
 
 function fixtureFrom(row) {
   const timestamp = row.strTimestamp || (row.dateEvent && row.strTime && `${row.dateEvent}T${row.strTime}`);
   const start = Date.parse(timestamp && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(timestamp) ? timestamp : `${timestamp}Z`);
   return {
-    id: row.idEvent, start, timeLabel: Number.isFinite(start) ? localTime.format(start) : '',
+    id: row.idEvent, start,
     competition: row.strLeague || '', category: row.strSport || '',
     teamA: row.strHomeTeam || '', teamB: row.strAwayTeam || '',
     badgeA: row.strHomeTeamBadge, badgeB: row.strAwayTeamBadge,
@@ -60,7 +69,7 @@ async function cachedSchedule(path, ttl, { cache, origin, waitUntil, now = Date.
 
 export async function postedScheduleFixtures(diagnostics, options = {}) {
   if (diagnostics) return fetchPostedSchedules(diagnostics);
-  const result = await cachedSchedule('posted-schedules/v1', 600, options, async () => {
+  const result = await cachedSchedule('posted-schedules/v2', 600, options, async () => {
     const sources = [];
     const fixtures = await fetchPostedSchedules(sources);
     return { fixtures, complete: sources.every(source => Number.isInteger(source.fixtures)) };
@@ -94,7 +103,8 @@ async function fetchPostedSchedules(diagnostics) {
           strAwayTeam: category === 'MMA' ? '' : teams[1].name,
           strLeague: event.organizer?.name, strSport: category
         });
-        if (Number.isFinite(fixture.start)) fixtures.set(fixture.id, { ...fixture, title: event.name, provider: 'whatson' });
+        const end = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(event.endDate || '') ? Date.parse(event.endDate) : undefined;
+        if (Number.isFinite(fixture.start)) fixtures.set(fixture.id, { ...fixture, end, title: event.name, provider: 'whatson' });
       }
     }
     if (diagnostics) diagnostics[index].fixtures = fixtures.size;
@@ -106,16 +116,30 @@ async function fetchPostedSchedules(diagnostics) {
   return pages.flatMap(page => page.status === 'fulfilled' ? page.value : []);
 }
 
-async function scoreboardFixtures(date, fetchJson, includeLowerSoccer) {
+function selectedSoccerLeagues(rows) {
+  const ids = new Set(rows.map(row => row.id));
+  return [...lowerSoccerLeagues, ...uefaSoccerLeagues]
+    .filter(([key]) => ids.has('league_' + key));
+}
+
+function scoreboardQueries(date, rows, scoreboardDays, maximum) {
   const day = date.replaceAll('-', '');
   const adjacentDay = offset => new Date(Date.parse(date) + offset * 86400000).toISOString().slice(0, 10).replaceAll('-', '');
-  const feeds = includeLowerSoccer
-    ? [...SCOREBOARDS, ['soccer/eng.2', 'Soccer', 'English League Championship']]
-    : SCOREBOARDS;
-  const results = await Promise.allSettled(feeds.map(async ([path, category, competition, group]) => {
-    const dates = category === 'Motorsport' ? `${adjacentDay(-3)}-${adjacentDay(1)}`
-      : category === 'MMA' ? `${day}-${adjacentDay(1)}` : day;
-    const params = new URLSearchParams({ dates });
+  const feeds = [...SCOREBOARDS];
+  for (const [, league, , slug] of selectedSoccerLeagues(rows)) if (slug) feeds.push(['soccer/' + slug, 'Soccer', league]);
+  if (rows.some(row => row.group === 'arabian_soccer')) feeds.push(['soccer/ksa.1', 'Soccer', 'Saudi Pro League']);
+  if (rows.some(row => row.sport === 'lacrosse')) feeds.push(...LACROSSE_SCOREBOARDS);
+  const days = scoreboardDays?.map(day => day.replaceAll('-', ''));
+  const queries = days ? days.flatMap(day => feeds.map(feed => [...feed.slice(0, 3), feed[3], day]))
+    : feeds.map(([path, category, competition, group]) => [path, category, competition, group,
+      category === 'Motorsport' ? adjacentDay(-3) + '-' + adjacentDay(1)
+        : category === 'MMA' ? day + '-' + adjacentDay(1) : day]);
+  return queries.slice(0, maximum);
+}
+
+async function scoreboardFixtures(queries, fetchJson) {
+  const results = await Promise.allSettled(queries.map(async ([path, category, competition, group, days]) => {
+    const params = new URLSearchParams({ dates: days });
     if (group) {
       params.set('groups', group);
       params.set('limit', '500');
@@ -153,6 +177,23 @@ async function scoreboardFixtures(date, fetchJson, includeLowerSoccer) {
   }));
   return { fixtures: results.flatMap(result => result.status === 'fulfilled' ? result.value : []),
     failed: results.some(result => result.status === 'rejected') };
+}
+
+async function openLigaFixtures(feeds, fetchJson) {
+  const results = await Promise.allSettled(feeds.map(async ([slug, competition]) => {
+    const matches = await fetchJson('https://api.openligadb.de/getmatchdata/' + slug, 6500, {
+      cacheEverything: true, cacheTtlByStatus: { '200-299': 900, '400-599': 0 }
+    });
+    return matches.flatMap(match => {
+      if (!match.matchID || !match.team1?.teamName || !match.team2?.teamName) return [];
+      return [fixtureFrom({
+        idEvent: 'openligadb:' + match.matchID, strTimestamp: match.matchDateTimeUTC,
+        strLeague: competition, strSport: 'Soccer', strHomeTeam: match.team1.teamName,
+        strAwayTeam: match.team2.teamName, strStatus: match.matchIsFinished ? 'finished' : ''
+      })];
+    });
+  }));
+  return results.flatMap(result => result.status === 'fulfilled' ? result.value : []);
 }
 
 async function motoGpFixtures(date, fetchJson, options) {
@@ -248,33 +289,44 @@ async function sportsDbSchedules(queries, fetchJson, { now, cache, origin, waitU
   });
 }
 
-async function metadataSnapshot(env, fetchJson, date, now, previous, scheduleCache) {
+async function metadataSnapshot(env, fetchJson, date, now, previous, scheduleCache, quick = false, timeZone = defaultTimeZone, utcDates = null, scoreboardDays = null) {
   const midnight = Date.parse(`${date}T00:00:00Z`);
   const key = encodeURIComponent(env.THESPORTSDB_API_KEY || '123');
   const apiKey = env.API_SPORTS_KEY?.trim();
-  const available = new Set(enabledCatalogs(env.SPORTHUB_CATALOGS).map(row => row.id));
-  const includeLowerSoccer = available.has('sport_soccer_lower');
   const sports = [
     ...FIXTURE_SPORTS,
-    ...(available.has('sport_winter') ? ['Skiing'] : []),
-    ...(available.has('sport_extreme') ? ['Extreme Sports'] : [])
+    ...extraFixtureSports(env)
   ]
     .filter(sport => !apiKey || !['Soccer', 'Ice Hockey'].includes(sport));
-  const queries = [0, 1].flatMap(offset => {
-    const utcDate = new Date(midnight + offset * 86400000).toISOString().slice(0, 10);
+  const dates = utcDates ?? [0, 1].map(offset => new Date(midnight + offset * 86400000).toISOString().slice(0, 10));
+  const queries = dates.flatMap(utcDate => {
     const base = `https://www.thesportsdb.com/api/v1/json/${key}/eventsday.php?d=${utcDate}`;
     return sports.map(sport => ({
       id: `${utcDate}/${sport}`,
       url: sport ? `${base}&s=${encodeURIComponent(sport)}` : base
     }));
   });
+  const selected = enabledCatalogs(env.SPORTHUB_CATALOGS);
+  const openLigaFeeds = selectedSoccerLeagues(selected).filter(([, , , , slug]) => slug)
+    .map(([, league, , , slug]) => [slug, league]);
+  if (selected.some(row => ['sport_soccer', 'league_bundesliga'].includes(row.id))) {
+    openLigaFeeds.unshift(['bl1', 'Bundesliga']);
+  }
+  const feedBudget = (apiKey ? 38 : 42) - openLigaFeeds.length;
+  const espnQueries = scoreboardQueries(date, selected, scoreboardDays, feedBudget);
+  const sportsDbBudget = feedBudget - espnQueries.length;
   const reuseApi = apiKey && previous?.apiSportsAt > now - minutes(60);
-  const [results, scoreboards, pwhl, api, motoGp] = await Promise.all([
-    sportsDbSchedules(queries, fetchJson, { ...scheduleCache, requestBudget: (apiKey ? 20 : 24) - Number(includeLowerSoccer) }),
-    scoreboardFixtures(date, fetchJson, includeLowerSoccer),
-    fetchPwhl().then(rows => ({ rows, failed: false }), () => ({ rows: [], failed: true })),
-    reuseApi ? null : fetchApiSports(apiKey, date),
-    motoGpFixtures(date, fetchJson, scheduleCache).then(rows => ({ rows }), () => ({ rows: [], failed: true }))
+  const deadline = performance.now() + 2800;
+  const remaining = () => Math.max(1, Math.ceil(deadline - performance.now()));
+  const getJson = quick ? (url, timeout, cf) => fetchJson(url, Math.min(timeout || 8000, remaining()), cf) : fetchJson;
+  const get = quick ? (input, options) => fetch(input, { ...options, signal: AbortSignal.timeout(remaining()) }) : fetch;
+  const [results, scoreboards, pwhl, api, motoGp, openLiga] = await Promise.all([
+    sportsDbSchedules(queries, getJson, { ...scheduleCache, requestBudget: quick ? Math.min(5, sportsDbBudget) : sportsDbBudget }),
+    scoreboardFixtures(espnQueries, getJson),
+    fetchPwhl(get).then(rows => ({ rows, failed: false }), () => ({ rows: [], failed: true })),
+    reuseApi ? null : fetchApiSports(apiKey, date, get, timeZone),
+    motoGpFixtures(date, getJson, scheduleCache).then(rows => ({ rows }), () => ({ rows: [], failed: true })),
+    openLigaFixtures(openLigaFeeds, getJson)
   ]);
   const fixtures = new Map();
   const add = (fixture, provider, metadataAt = now) => {
@@ -296,12 +348,14 @@ async function metadataSnapshot(env, fetchJson, date, now, previous, scheduleCac
     }
   }
   for (const fixture of scoreboards.fixtures) add(fixture, 'espn');
+  for (const fixture of openLiga) add(fixture, 'openligadb');
   for (const fixture of motoGp.rows) add(fixture, 'motogp');
   for (const row of pwhl.rows) add(fixtureFrom(row), 'pwhl');
   for (const row of api?.rows || []) add(fixtureFrom(row), 'apisports');
   const retry = new Set();
   if (results.some(result => !['ok', 'cached'].includes(result.outcome))) retry.add('sportsdb');
   if (scoreboards.failed) retry.add('espn');
+  if (openLigaFeeds.length && !openLiga.length) retry.add('openligadb');
   if (pwhl.failed) retry.add('pwhl');
   if (motoGp.failed) retry.add('motogp');
   if (api?.failed || reuseApi) retry.add('apisports');
@@ -313,6 +367,7 @@ async function metadataSnapshot(env, fetchJson, date, now, previous, scheduleCac
   return {
     fixtures: [...fixtures.values()],
     refreshedAt: now,
+    ...(quick ? { partial: true } : {}),
     apiSportsAt: apiKey ? (reuseApi ? previous.apiSportsAt : now) : undefined,
     usedStale: [...fixtures.values()].some(fixture => fixture.metadataAt < now),
     requests: results.reduce((counts, { outcome }) => {
@@ -322,37 +377,100 @@ async function metadataSnapshot(env, fetchJson, date, now, previous, scheduleCac
   };
 }
 
+const coldFixtures = new Map();
+const pendingFixtureRefreshes = new Set();
+
 export async function loadFixtures(env, fetchJson, {
   now = Date.now(), cache, origin, waitUntil
 } = {}) {
-  const date = localDate.format(now);
+  const configuredZone = env.SPORTHUB_TIME_ZONE;
+  const timeZone = !configuredZone || configuredZone === defaultTimeZone
+    ? defaultTimeZone : validatedTimeZone(configuredZone) || defaultTimeZone;
+  const dateFormatter = timeZone === defaultTimeZone ? localDate : new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit'
+  });
+  const use24HourClock = env.SPORTHUB_CLOCK_FORMAT === '24';
+  const timeFormatter = timeZone === defaultTimeZone && !use24HourClock ? localTime : new Intl.DateTimeFormat('en-CA', {
+    timeZone, hour: use24HourClock ? '2-digit' : 'numeric', minute: '2-digit',
+    hourCycle: use24HourClock ? 'h23' : 'h12', timeZoneName: 'short'
+  });
+  const date = dateFormatter.format(now);
   let cacheKey;
   let settingsHash;
   let previous;
   if (cache && origin) {
+    // Profiles with the same upstream feeds can share a fixture snapshot.
     const rows = enabledCatalogs(env.SPORTHUB_CATALOGS);
-    const settings = JSON.stringify([env.THESPORTSDB_API_KEY || '', env.API_SPORTS_KEY || '',
-      rows.filter(row => row.extraSport).map(row => row.id)]);
+    const soccerFeeds = [rows.some(row => ['sport_soccer', 'league_bundesliga'].includes(row.id)),
+      rows.some(row => row.group === 'arabian_soccer'), ...selectedSoccerLeagues(rows).map(([key]) => key)];
+    const settings = JSON.stringify([env.THESPORTSDB_API_KEY || '', env.API_SPORTS_KEY || '', timeZone, soccerFeeds, ...extraFixtureSports(env)]);
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(settings)));
     settingsHash = [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    cacheKey = new Request(new URL(`/.sportshub-cache/fixtures/v3/${date}/full/${settingsHash}`, origin));
+    cacheKey = new Request(new URL(`/.sportshub-cache/fixtures/v8/${date}/full/${settingsHash}`, origin));
     try {
       const response = await cache.match(cacheKey);
       if (response) previous = await response.json();
     } catch { /* The edge cache is best effort. */ }
   }
-  const cached = previous?.refreshedAt > now - minutes(10);
-  const snapshot = cached ? previous : await metadataSnapshot(env, fetchJson, date, now, previous, { cache, origin, waitUntil, now, settingsHash });
-  if (!cached && cacheKey) {
-    const saved = cache.put(cacheKey, Response.json(snapshot, {
-      headers: { 'cache-control': 'public, max-age=21600' }
-    })).catch(() => {});
-    if (waitUntil) waitUntil(saved);
-    else await saved;
+  const fast = env.SPORTHUB_FAST_RESPONSES === 'true' && cacheKey && waitUntil;
+  const fresh = previous?.refreshedAt > now - minutes(10) && !previous.partial;
+  const canReuse = fast && previous?.refreshedAt > now - minutes(30);
+  const build = async (quick, background = false) => {
+    let utcDates = null;
+    let scoreboardDays = null;
+    if (timeZone !== defaultTimeZone) {
+      const dayLength = 86400000;
+      const midnight = Date.parse(date + 'T00:00:00Z');
+      // Find local midnight in UTC, including across daylight saving transitions.
+      const boundary = localDay => {
+        let low = midnight - 2 * dayLength;
+        let high = midnight + 3 * dayLength;
+        while (high - low > 1) {
+          const middle = Math.floor((low + high) / 2);
+          if (dateFormatter.format(middle) < localDay) low = middle;
+          else high = middle;
+        }
+        return high;
+      };
+      const nextDate = new Date(midnight + dayLength).toISOString().slice(0, 10);
+      const start = boundary(date);
+      const end = boundary(nextDate) - 1;
+      const middle = Math.floor((start + end) / 2);
+      const utcDay = time => new Date(time).toISOString().slice(0, 10);
+      utcDates = [...new Set([utcDay(now), utcDay(start), utcDay(middle), utcDay(end)])];
+      // ESPN scoreboards use Eastern dates. Query the active date first.
+      scoreboardDays = [...new Set([localDate.format(now), localDate.format(start),
+        localDate.format(middle), localDate.format(end)])];
+    }
+    const result = await metadataSnapshot(env, fetchJson, date, now, previous, { cache, origin, waitUntil, now, settingsHash }, quick, timeZone, utcDates, scoreboardDays);
+    if (cacheKey) {
+      const save = cache.put(cacheKey, Response.json(result, {
+        headers: { 'cache-control': 'public, max-age=21600' }
+      })).catch(() => {});
+      if (waitUntil && !quick && !background) waitUntil(save);
+      else await save;
+    }
+    return result;
+  };
+  let snapshot = previous;
+  if (!fresh && canReuse && !pendingFixtureRefreshes.has(cacheKey.url)) {
+    pendingFixtureRefreshes.add(cacheKey.url);
+    waitUntil(build(false, true).catch(() => {}).finally(() => pendingFixtureRefreshes.delete(cacheKey.url)));
+  } else if (!fresh && !canReuse) {
+    if (!cacheKey) snapshot = await build(false);
+    else {
+      const key = cacheKey.url + (fast ? '#quick' : '#full');
+      if (!coldFixtures.has(key)) {
+        coldFixtures.set(key, build(Boolean(fast)).finally(() => coldFixtures.delete(key)));
+      }
+      snapshot = await coldFixtures.get(key);
+    }
   }
   return {
-    ...snapshot, cached,
-    isUpcoming: fixture => fixture.start > now && localDate.format(fixture.start) === date
+    ...snapshot, cached: Boolean(fresh || canReuse),
+    refreshing: Boolean(!fresh && canReuse),
+    formatTime: start => Number.isFinite(start) ? timeFormatter.format(start) : '',
+    isUpcoming: fixture => fixture.start > now && dateFormatter.format(fixture.start) === date
       && !/finished|completed|ended|after extra time|after penalties|^ft$|^live$/i.test(fixture.status)
   };
 }
@@ -396,6 +514,13 @@ async function badgeData(value, promotion = false) {
 }
 
 const SCOREBOARD_THEMES = {
+  lacrosse: ['Lacrosse', '#a7ddb4', '<path d="M8 57 40 28m0 0 3-16 13-5 4 12-11 12zM43 12l6 19m-9-3 20-9"/><circle cx="24" cy="22" r="4"/>'],
+  snooker: ['Snooker', '#79dfab', '<path d="M5 53 57 11"/><circle cx="24" cy="23" r="8"/><circle cx="43" cy="37" r="7"/><circle cx="53" cy="51" r="7"/><circle cx="34" cy="54" r="7"/>'],
+  darts: ['Darts', '#ffb1a9', '<circle cx="29" cy="35" r="24"/><circle cx="29" cy="35" r="16"/><circle cx="29" cy="35" r="7"/><path d="m29 35 25-25m-1 1 1-7 6 1 1 6-8 1"/>'],
+  cricket: ['Cricket', '#f1d487', '<path d="M10 57V34m7 23V34m7 23V34M8 34h18M29 52l-7-7 24-30 9 8Zm17-37 6-9 5 4-6 9"/><circle cx="51" cy="55" r="5"/>'],
+  bowling: ['Bowling', '#abcaff', '<path d="M21 5c7 0 8 9 4 16-3 6 2 9 5 15 3 8 0 18-4 23H15c-4-5-7-15-4-23 3-6 8-9 5-15C12 14 14 5 21 5ZM16 24h10m-10 5h10"/><circle cx="46" cy="46" r="14"/><path d="M43 40h.1m6 1h.1m-4 5h.1" stroke-width="3.8"/>'],
+  golf: ['Golf', '#b5e88e', '<path d="M36 49V8l21 8-21 9M5 54c6-7 14-13 29-13m10 1c7 2 13 6 16 12M5 54c11 5 43 8 55 0"/><circle cx="15" cy="33" r="7"/>'],
+  cycling: ['Cycling', '#f8b57e', '<circle cx="15" cy="45" r="12"/><circle cx="51" cy="45" r="12"/><path d="m15 45 13-23 13 23H15m13-23h17m6 23L42 15h9m-27 7-3-7h9"/>'],
   soccer: ['Soccer', '#90e1a5', '<path d="M32 4a28 28 0 1 0 0 56 28 28 0 0 0 0-56ZM32 21l11 8-4 13H25l-4-13Zm0 0V4m11 25 16-5M39 42l9 13M25 42l-9 13m5-26L5 24"/>'],
   football: ['American Football', '#e8b58a', '<path d="M6 48C6 24 28 5 55 7c7 25-13 52-42 51-5 0-7-4-7-10Zm14-4 24-24m-20 13 7 7m0-14 7 7m0-14 7 7M12 27l24 24m-5-40 22 22"/>'],
   basketball: ['Basketball', '#ffbc77', '<circle cx="32" cy="32" r="27"/><path transform="rotate(-27 32 32)" d="M5 32h54M32 5v54M13 13c18 8 18 30 0 38m38-38c-18 8-18 30 0 38"/>'],
@@ -452,10 +577,9 @@ export async function scoreboardPoster(event, matchup) {
   const category = [event.category, event.competition, event.name].join(' ');
   const theme = event.sport === 'mma' && /\bboxing\b|\bbkfc\b|bare[ -]knuckle/i.test(category) ? 'boxing'
     : event.sport === 'other' && /\bvolleyball\b/i.test(category) ? 'volleyball' : event.sport;
-  const additional = ['cricket', 'other', 'winter'].includes(theme)
-    ? ADDITIONAL_SCOREBOARD_THEMES.find(entry => entry.pattern.test(`${theme} ${category}`))?.header : undefined;
-  const [sport, color, icon] = additional || (Object.hasOwn(SCOREBOARD_THEMES, theme)
-    ? SCOREBOARD_THEMES[theme] : SCOREBOARD_THEMES.other);
+  const additional = ['other', 'winter'].includes(theme)
+    ? ADDITIONAL_SCOREBOARD_THEMES.find(entry => entry.pattern.test(category))?.header : undefined;
+  const [sport, color, icon] = additional || (Object.hasOwn(SCOREBOARD_THEMES, theme) ? SCOREBOARD_THEMES[theme] : SCOREBOARD_THEMES.other);
   const title = event.name.trim();
   const fighters = theme === 'boxing' ? title.split(/\s+(?:vs?\.?)\s+/i) : [];
   const names = matchup ? [event.teamA, event.teamB] : fighters.length === 2 ? fighters : [title];
@@ -481,7 +605,7 @@ export async function scoreboardPoster(event, matchup) {
     rows[0] = `<text font-size="${titleSize}" fill="#f6f8fd">${lines.map((line, i) =>
       `<tspan x="60" y="${233 + i * titleSize * 1.05}">${xml(line)}</tspan>`).join('')}</text>`;
   }
-  const status = event.upcoming ? event.timeLabel || 'UPCOMING' : 'LIVE NOW';
+  const status = event.empty ? '' : event.upcoming ? event.timeLabel || 'UPCOMING' : 'LIVE NOW';
   return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
     <rect width="960" height="540" fill="#132236"/>
     <rect width="960" height="${staggered ? 114 : 136}" fill="${color}"/>
@@ -567,23 +691,52 @@ const LEAGUE_LOGOS = [
   [/^(?:fifa )?world cup(?: 20\d{2})?$/i, 'leaguelogos/soccer/500/4.png']
 ];
 
-export async function detailsBackground(event, sportName) {
+const BACKGROUND_STYLES = {
+  hockey: ['#396dc8', '#44a9df', '<path d="M845 -80v880m119-880v880m113-880v880"/><circle cx="1061" cy="360" r="254"/><circle cx="1061" cy="360" r="144"/><path d="M716 143h528a77 77 0 0 1 77 77v280a77 77 0 0 1-77 77H716"/>'],
+  basketball: ['#905ac6', '#2c986c', '<path d="M788 89h576v542H788zM944 89v542M1364 249h-202v222h202"/><circle cx="944" cy="360" r="119"/><path d="M1364 158a245 245 0 0 0 0 404M1162 270a90 90 0 0 0 0 180"/>'],
+  mma: ['#bf283d', '#e15e42', '<path d="M959 69h213l150 150v248l-150 150H959L809 467V219zM981 130h169l113 113v200l-113 113H981L868 443V243z"/><path opacity=".45" d="M824 431l430-306M857 476l441-312M895 525l447-320M938 568l441-312"/>']
+};
+
+export async function detailsBackground(event) {
   const competition = typeof event.competition === 'string' ? event.competition.trim() : '';
   const promotion = promotionArtwork(event);
-  const path = LEAGUE_LOGOS.find(([pattern]) => pattern.test(competition))?.[1];
-  const logo = promotion ? await badgeData(promotion[2], true)
-    : path ? await badgeData(`https://a.espncdn.com/i/${path}`) : '';
-  const label = (promotion?.[1] || competition || sportName).slice(0, 64);
-  const size = Math.min(46, Math.floor(326 / Math.max(1, label.length) * 1.5));
-  const centerpiece = logo
-    ? `<circle cx="480" cy="270" r="105" fill="#f4f7fc"/>
-       <image href="${logo}" x="396" y="186" width="168" height="168"/>`
-    : `<text x="480" y="270" dominant-baseline="middle" text-anchor="middle" font-family="Arial, sans-serif"
-         font-size="${Math.max(8, size)}" font-weight="700" fill="#f4f7fc">${xml(label)}</text>`;
-  return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="960" height="540" viewBox="0 0 960 540">
-    <rect width="960" height="540" fill="#101a2a"/>${centerpiece}</svg>`, { headers: {
+  const leagueLogo = LEAGUE_LOGOS.find(([pattern]) => pattern.test(competition))?.[1];
+  const theme = Object.hasOwn(SCOREBOARD_THEMES, event.sport) ? SCOREBOARD_THEMES[event.sport] : SCOREBOARD_THEMES.other;
+  const [first, second, motif] = Object.hasOwn(BACKGROUND_STYLES, event.sport)
+    ? BACKGROUND_STYLES[event.sport]
+    : [theme[1], '#294564', '<path d="M850 640l390-520m-289 520 390-520"/><circle cx="1050" cy="360" r="245"/>'];
+  const teamBadges = [[event.badgeA, event.fallbackBadgeA], [event.badgeB, event.fallbackBadgeB]];
+  const logos = !promotion && event.teamA && event.teamB ? await Promise.all(teamBadges.map(async ([badge, fallback]) =>
+    await badgeData(badge) || await badgeData(fallback)
+  )) : [];
+  const [home, away] = logos;
+  const single = home || away || (promotion ? await badgeData(promotion[2], true)
+    : leagueLogo ? await badgeData(`https://a.espncdn.com/i/${leagueLogo}`) : '');
+  const medallion = (logo, x, color) => `<circle cx="${x}" cy="358" r="96" fill="#edf3fb" fill-opacity=".97"/>
+    <circle cx="${x}" cy="358" r="100" fill="none" stroke="${color}" stroke-width="3"/>
+    <image href="${logo}" x="${x - 75}" y="283" width="150" height="150"/>`;
+  const artwork = home && away ? medallion(home, 900, first) + medallion(away, 1120, second)
+    : single && promotion ? `<path d="M931 292h250l32 33v66l-32 33H931l-32-33v-66z" fill="#f8edef" stroke="${first}" stroke-width="3"/>
+        <image href="${single}" x="944" y="316" width="224" height="83"/>`
+    : single ? medallion(single, 1050, first)
+    : `<g transform="translate(942 243) scale(3.4)" fill="none" stroke="${theme[1]}" opacity=".52"
+          stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round">${theme[2]}</g>`;
+  const retryLogo = (promotion || leagueLogo) && !single
+    || (logos.length && teamBadges.some((badges, index) => badges.some(Boolean) && !logos[index]));
+  return new Response(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">
+    <defs>
+      <radialGradient id="first" cx="66%" cy="38%" r="48%"><stop stop-color="${first}" stop-opacity=".69"/><stop offset="1" stop-color="${first}" stop-opacity="0"/></radialGradient>
+      <radialGradient id="second" cx="100%" cy="68%" r="47%"><stop stop-color="${second}" stop-opacity=".65"/><stop offset="1" stop-color="${second}" stop-opacity="0"/></radialGradient>
+      <linearGradient id="shade"><stop stop-color="#070c15"/><stop offset=".37" stop-color="#080e19" stop-opacity=".98"/><stop offset=".68" stop-color="#080e19" stop-opacity=".22"/><stop offset="1" stop-color="#080e19" stop-opacity=".04"/></linearGradient>
+      <linearGradient id="edge" x2="0%" y2="100%"><stop stop-color="#080d17" stop-opacity=".23"/><stop offset=".58" stop-color="#080d17" stop-opacity="0"/><stop offset="1" stop-color="#080d17" stop-opacity=".54"/></linearGradient>
+    </defs>
+    <rect width="1280" height="720" fill="#101a2a"/><rect width="1280" height="720" fill="url(#first)"/><rect width="1280" height="720" fill="url(#second)"/>
+    <g fill="none" stroke="#e9f4ff" opacity=".13" stroke-width="3">${motif}</g>
+    <path d="M493 720L869 0h175L672 720z" fill="#e6f1ff" opacity=".035"/>
+    <rect width="1280" height="720" fill="url(#shade)"/><rect width="1280" height="720" fill="url(#edge)"/>${artwork}
+  </svg>`, { headers: {
     'content-type': 'image/svg+xml; charset=utf-8',
-    'cache-control': !logo && (path || promotion) ? 'public, max-age=60' : 'public, max-age=3600',
+    'cache-control': retryLogo ? 'public, max-age=60' : 'public, max-age=3600',
     'content-security-policy': "default-src 'none'; img-src data:"
   } });
 }

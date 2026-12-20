@@ -28,6 +28,9 @@ export function classifyLanguage(stream) {
   for (const [, marker] of normalize(label).matchAll(/[\[(]([a-z]{2})(?:[-_][a-z]{2})?[\])]/g)) {
     if (codeByAlias.has(marker)) codes.add(codeByAlias.get(marker));
   }
+  for (const [, marker] of normalize(label).matchAll(/\b(?:audio(?: language)?|language|lang)\s*:\s*([a-z]{2})(?:[-_][a-z0-9]{2,3})?\b/g)) {
+    if (codeByAlias.has(marker)) codes.add(codeByAlias.get(marker));
+  }
   if (!codes.size && (/\ben[-_](?:us|gb|ca|au)\b/i.test(label) || englishBroadcaster.test(label))) codes.add('en');
   const list = [...codes];
   return {
@@ -38,10 +41,8 @@ export function classifyLanguage(stream) {
 }
 
 export function streamLanguageAllowed({ codes, language }, preference = '') {
-  const selected = new Set(String(preference).toLowerCase().split(',').map(value => value.trim()));
-  if (selected.has('any')) return true;
-  const known = [...selected].filter(code => labelByCode.has(code));
-  if (selected.has('english')) return language === 'english' || (language === 'unknown' && selected.has('unknown'));
-  if (known.length) return codes.some(code => selected.has(code)) || (language === 'unknown' && selected.has('unknown'));
-  return language !== 'other';
+  const selected = new Set(String(preference).toLowerCase().split(',').map(value => value.trim()).filter(Boolean));
+  if (!selected.size || selected.has('preferred') || selected.has('any')) return true;
+  if (selected.has('english')) selected.add('en');
+  return codes.some(code => selected.has(code)) || (language === 'unknown' && selected.has('unknown'));
 }
